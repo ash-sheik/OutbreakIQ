@@ -25,3 +25,9 @@ backups/
 .vscode/
 .DS_Store
 Thumbs.db
+
+# Local Module 06 review artifacts
+module06_evidence_pipeline_review.txt
+module06_quality_review.txt
+module06_trend_lineage_review.txt
+module06_v3_review_bundle.txt
