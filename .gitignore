@@ -16,6 +16,11 @@ venv/
 .venv/
 env/
 
+# Backups and temporary files
+backups/
+*.bak
+*.before_*
+
 # Editor and operating system files
 .vscode/
 .DS_Store

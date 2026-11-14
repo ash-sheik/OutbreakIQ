@@ -1,0 +1,12 @@
+
+# OutbreakIQ - Runtime dependencies
+fastapi==0.143.1
+uvicorn==0.54.0
+pydantic==2.14.1
+mysql-connector-python==26.7.0
+python-dotenv==1.2.4
+groq==1.7.0
+pdfplumber
+
+# Development and testing
+pytest==9.1.1

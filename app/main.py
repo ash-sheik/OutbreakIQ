@@ -1,57 +1,112 @@
 
+"""Main FastAPI application for OutbreakIQ."""
+
 import csv
 import io
+import json
+
 from datetime import date
 
-from fastapi import FastAPI, HTTPException, UploadFile, File, Query
+from fastapi import (
+    FastAPI,
+    HTTPException,
+    UploadFile,
+    File,
+    Query,
+)
+
+from mysql.connector import IntegrityError
+
+
+# =============================================================
+# MODELS
+# =============================================================
 
 from app.models.outbreak import Outbreak
+from app.models.trend import TrendFilters
+from app.models.investigation_brief import InvestigationBriefRecord
+
+
+# =============================================================
+# INGESTION
+# =============================================================
 
 from app.ingestion.outbreak_parser import parse_outbreaks_with_errors
 from app.ingestion.csv_reader import normalize_outbreak_csv_records
 
+from app.ingestion.mysql_importer import (
+    import_outbreaks_from_csv,
+    import_validated_outbreaks,
+)
+
+from app.ingestion.import_report import save_import_report
+from app.ingestion.pipeline import ingest_csv_bytes
+
+
+# =============================================================
+# ANALYTICS
+# =============================================================
+
+from app.analytics.trends import calculate_trends
+from app.analytics.anomaly_rules import AnomalyRule
+from app.analytics.anomaly_service import run_anomaly_analysis
+
+from app.analytics.investigation_brief_service import (
+    generate_brief_for_alert,
+    InvestigationBriefServiceError,
+)
+
+from app.analytics.investigation_brief_prompt import PROMPT_VERSION
+
+# Groq replaces Gemini as the active generation provider.
+from app.groq_client import GROQ_MODEL
+
+
+# =============================================================
+# REPOSITORIES
+# =============================================================
+
 from app.repositories.outbreak_repository import (
     save_outbreak,
     get_all_outbreaks,
-    get_outbreak_by_id
+    get_outbreak_by_id,
 )
 
-
-from mysql.connector import IntegrityError
-
-# Initialize the OutbreakIQ application
-app = FastAPI(
-    title="OutbreakIQ",
-    description="AI-Powered Disease Surveillance Engine",
-    version="1.0.0"
-)
-
-
-from app.ingestion.mysql_importer import (
-    import_outbreaks_from_csv,
-    import_validated_outbreaks
-)
-from app.ingestion.import_report import save_import_report
-from app.ingestion.pipeline import ingest_csv_bytes
-from app.analytics.trends import calculate_trends
-
-from app.analytics.anomaly_rules import AnomalyRule
-from app.analytics.anomaly_service import run_anomaly_analysis
 from app.repositories.anomaly_alert_repository import (
     list_alerts,
     get_alert_by_id,
 )
-from app.models.trend import TrendFilters
-from app.repositories.ingestion_audit_repository import get_ingestion_run
+
+from app.repositories.ingestion_audit_repository import (
+    get_ingestion_run,
+)
+
+from app.repositories.investigation_brief_repository import (
+    get_brief_by_id,
+)
 
 
+# =============================================================
+# INITIALIZE APPLICATION
+# =============================================================
+
+app = FastAPI(
+    title="OutbreakIQ",
+    description="AI-Powered Disease Surveillance Engine",
+    version="1.0.0",
+)
+
+
+# =============================================================
+# HOME AND HEALTH
+# =============================================================
 
 @app.get("/")
 def home():
     return {
         "application": "OutbreakIQ",
         "message": "Welcome to OutbreakIQ!",
-        "status": "running"
+        "status": "running",
     }
 
 
@@ -59,9 +114,13 @@ def home():
 def health_check():
     return {
         "status": "healthy",
-        "service": "OutbreakIQ API"
+        "service": "OutbreakIQ API",
     }
 
+
+# =============================================================
+# MODULE 03 - TREND ANALYSIS
+# =============================================================
 
 @app.get("/analytics/trends")
 def get_trends(
@@ -74,6 +133,7 @@ def get_trends(
     minimum_baseline_periods: int = Query(default=4, ge=1, le=52),
 ):
     """Return weekly observations with an explainable trailing baseline."""
+
     filters = TrendFilters(
         disease=disease,
         state=state,
@@ -83,13 +143,19 @@ def get_trends(
         lookback_periods=lookback_periods,
         minimum_baseline_periods=minimum_baseline_periods,
     )
+
     trend_points = calculate_trends(filters)
+
     return {
         "filters": filters.model_dump(mode="json"),
         "total_points": len(trend_points),
         "points": trend_points,
     }
 
+
+# =============================================================
+# MODULE 01 - CSV INGESTION AND AUDIT
+# =============================================================
 
 @app.post("/ingestion-runs/csv", status_code=201)
 async def start_csv_ingestion_run(
@@ -98,6 +164,7 @@ async def start_csv_ingestion_run(
     reporting_period: str | None = None,
 ):
     """Upload CSV data and retain source and run audit history."""
+
     if not file.filename or not file.filename.lower().endswith(".csv"):
         raise HTTPException(
             status_code=400,
@@ -111,13 +178,19 @@ async def start_csv_ingestion_run(
             source_url=source_url,
             reporting_period=reporting_period,
         )
+
     except UnicodeDecodeError as error:
         raise HTTPException(
             status_code=400,
             detail="CSV file must use UTF-8 encoding",
         ) from error
+
     except ValueError as error:
-        raise HTTPException(status_code=400, detail=str(error)) from error
+        raise HTTPException(
+            status_code=400,
+            detail=str(error),
+        ) from error
+
     finally:
         await file.close()
 
@@ -127,65 +200,85 @@ async def start_csv_ingestion_run(
 @app.get("/ingestion-runs/{run_id}")
 def get_csv_ingestion_run(run_id: int):
     """Retrieve one completed or failed ingestion run."""
+
     ingestion_run = get_ingestion_run(run_id)
+
     if ingestion_run is None:
-        raise HTTPException(status_code=404, detail="Ingestion run not found")
+        raise HTTPException(
+            status_code=404,
+            detail="Ingestion run not found",
+        )
+
     return ingestion_run
 
 
-
+# =============================================================
+# OUTBREAK MANAGEMENT
+# =============================================================
 
 @app.post("/outbreaks", status_code=201)
 def create_outbreak(outbreak: Outbreak):
+
     try:
         saved_id = save_outbreak(outbreak)
 
     except IntegrityError as error:
+
         if error.errno == 1062:
             raise HTTPException(
                 status_code=409,
-                detail="Outbreak ID already exists"
+                detail="Outbreak ID already exists",
             ) from error
+
         raise
 
     return {
         "message": "Outbreak saved successfully",
         "unique_id": saved_id,
-        "outbreak": outbreak.model_dump(mode="json", exclude_none=True)
+        "outbreak": outbreak.model_dump(
+            mode="json",
+            exclude_none=True,
+        ),
     }
 
 
 @app.get("/outbreaks")
 def list_outbreaks():
+
     outbreaks = get_all_outbreaks()
 
     return {
         "total_records": len(outbreaks),
-        "outbreaks": outbreaks
+        "outbreaks": outbreaks,
     }
 
 
 @app.get("/outbreaks/{unique_id:path}")
 def get_single_outbreak(unique_id: str):
+
     outbreak = get_outbreak_by_id(unique_id)
 
     if outbreak is None:
         raise HTTPException(
             status_code=404,
-            detail="Outbreak not found"
+            detail="Outbreak not found",
         )
 
     return outbreak
 
+
+# =============================================================
+# CSV IMPORT
+# =============================================================
+
 @app.post("/outbreaks/import-csv")
 def import_csv_outbreaks():
-    """
-    Import outbreak records from the sample CSV file.
-    """
+    """Import outbreak records from the sample CSV file."""
 
     file_path = "data/sample_outbreaks.csv"
 
     results = import_outbreaks_from_csv(file_path)
+
     report = save_import_report(
         source_filename=file_path,
         total_records=(
@@ -196,7 +289,8 @@ def import_csv_outbreaks():
         ),
         import_summary=results,
         validation_errors=[
-            error for error in results["errors"]
+            error
+            for error in results["errors"]
             if "errors" in error
         ],
     )
@@ -207,35 +301,39 @@ def import_csv_outbreaks():
         "import_report": report,
     }
 
+
+# =============================================================
+# CSV UPLOAD - VALIDATION ONLY
+# =============================================================
+
 @app.post("/outbreaks/upload-csv")
 async def upload_outbreak_csv(file: UploadFile = File(...)):
     """
     Upload a CSV file and preview its records.
+
     No database changes are made.
     """
 
     if not file.filename or not file.filename.lower().endswith(".csv"):
         raise HTTPException(
             status_code=400,
-            detail="Only CSV files are allowed"
+            detail="Only CSV files are allowed",
         )
 
     try:
         content = await file.read()
         decoded_content = content.decode("utf-8-sig")
 
-  
         reader = csv.DictReader(io.StringIO(decoded_content))
+
         records = normalize_outbreak_csv_records(list(reader))
 
-        # Step 1: Check for empty CSV
         if not records:
             raise HTTPException(
                 status_code=400,
-                detail="CSV file is empty or contains no data records"
+                detail="CSV file is empty or contains no data records",
             )
 
-        # Step 2: Check required columns
         required_columns = {
             "unique_id",
             "state",
@@ -245,7 +343,7 @@ async def upload_outbreak_csv(file: UploadFile = File(...)):
             "deaths",
             "outbreak_start_date",
             "reporting_date",
-            "status"
+            "status",
         }
 
         actual_columns = set(records[0])
@@ -256,29 +354,21 @@ async def upload_outbreak_csv(file: UploadFile = File(...)):
                 status_code=400,
                 detail={
                     "message": "CSV is missing required columns",
-                    "missing_columns": sorted(missing_columns)
-                }
+                    "missing_columns": sorted(missing_columns),
+                },
             )
 
- 
-        if not records:
-            raise HTTPException(
-                status_code=400,
-                detail="CSV file is empty or contains no data records"
-            )
-
-    except UnicodeDecodeError:
+    except UnicodeDecodeError as error:
         raise HTTPException(
             status_code=400,
-            detail="CSV file must use UTF-8 encoding"
-        )
+            detail="CSV file must use UTF-8 encoding",
+        ) from error
 
     finally:
         await file.close()
-    
+
     valid_outbreaks, invalid_records = parse_outbreaks_with_errors(records)
 
-    
     return {
         "message": "CSV uploaded and validated successfully",
         "filename": file.filename,
@@ -286,9 +376,13 @@ async def upload_outbreak_csv(file: UploadFile = File(...)):
         "valid_records": len(valid_outbreaks),
         "invalid_records": len(invalid_records),
         "validation_errors": invalid_records,
-        "preview": records[:3]
+        "preview": records[:3],
     }
 
+
+# =============================================================
+# CSV UPLOAD AND IMPORT
+# =============================================================
 
 @app.post("/outbreaks/upload-and-import")
 async def upload_and_import_outbreaks(file: UploadFile = File(...)):
@@ -300,7 +394,7 @@ async def upload_and_import_outbreaks(file: UploadFile = File(...)):
     if not file.filename or not file.filename.lower().endswith(".csv"):
         raise HTTPException(
             status_code=400,
-            detail="Only CSV files are allowed"
+            detail="Only CSV files are allowed",
         )
 
     try:
@@ -308,18 +402,25 @@ async def upload_and_import_outbreaks(file: UploadFile = File(...)):
         decoded_content = content.decode("utf-8-sig")
 
         reader = csv.DictReader(io.StringIO(decoded_content))
+
         records = normalize_outbreak_csv_records(list(reader))
 
         if not records:
             raise HTTPException(
                 status_code=400,
-                detail="CSV file is empty or contains no data records"
+                detail="CSV file is empty or contains no data records",
             )
 
         required_columns = {
-            "unique_id", "state", "district", "disease",
-            "cases", "deaths", "outbreak_start_date",
-            "reporting_date", "status"
+            "unique_id",
+            "state",
+            "district",
+            "disease",
+            "cases",
+            "deaths",
+            "outbreak_start_date",
+            "reporting_date",
+            "status",
         }
 
         missing_columns = required_columns - set(records[0])
@@ -329,15 +430,15 @@ async def upload_and_import_outbreaks(file: UploadFile = File(...)):
                 status_code=400,
                 detail={
                     "message": "CSV is missing required columns",
-                    "missing_columns": sorted(missing_columns)
-                }
+                    "missing_columns": sorted(missing_columns),
+                },
             )
 
-    except UnicodeDecodeError:
+    except UnicodeDecodeError as error:
         raise HTTPException(
             status_code=400,
-            detail="CSV file must use UTF-8 encoding"
-        )
+            detail="CSV file must use UTF-8 encoding",
+        ) from error
 
     finally:
         await file.close()
@@ -345,6 +446,7 @@ async def upload_and_import_outbreaks(file: UploadFile = File(...)):
     valid_outbreaks, invalid_records = parse_outbreaks_with_errors(records)
 
     import_results = import_validated_outbreaks(valid_outbreaks)
+
     report = save_import_report(
         source_filename=file.filename,
         total_records=len(records),
@@ -364,6 +466,10 @@ async def upload_and_import_outbreaks(file: UploadFile = File(...)):
     }
 
 
+# =============================================================
+# MODULE 04 - ANOMALY DETECTION
+# =============================================================
+
 @app.post("/analysis/run")
 def run_analysis(
     filters: TrendFilters,
@@ -373,13 +479,18 @@ def run_analysis(
     ),
 ):
     """Run explainable anomaly detection for the selected filters."""
+
     rule = AnomalyRule(
         minimum_history_periods=filters.minimum_baseline_periods,
         percentage_change_threshold=percentage_change_threshold,
     )
 
     try:
-        return run_anomaly_analysis(filters=filters, rule=rule)
+        return run_anomaly_analysis(
+            filters=filters,
+            rule=rule,
+        )
+
     except ValueError as error:
         raise HTTPException(
             status_code=400,
@@ -395,6 +506,7 @@ def get_alerts(
     offset: int = Query(default=0, ge=0),
 ):
     """List alerts with optional filters and pagination."""
+
     return {
         "alerts": list_alerts(
             disease=disease,
@@ -410,6 +522,7 @@ def get_alerts(
 @app.get("/alerts/{alert_id}")
 def get_alert(alert_id: int):
     """Retrieve one alert with its supporting evidence."""
+
     if alert_id < 1:
         raise HTTPException(
             status_code=422,
@@ -425,3 +538,183 @@ def get_alert(alert_id: int):
         )
 
     return alert
+
+
+# =============================================================
+# MODULE 06 - INVESTIGATION BRIEFS
+# =============================================================
+
+def _format_investigation_brief(
+    record: dict,
+) -> InvestigationBriefRecord:
+    """Convert a database brief record into a validated response."""
+
+    normalized = dict(record)
+
+    if isinstance(normalized["evidence_payload"], str):
+        normalized["evidence_payload"] = json.loads(
+            normalized["evidence_payload"]
+        )
+
+    if isinstance(normalized.get("brief_response"), str):
+        normalized["brief_response"] = json.loads(
+            normalized["brief_response"]
+        )
+
+    return InvestigationBriefRecord.model_validate(normalized)
+
+
+# -------------------------------------------------------------
+# Generate investigation brief
+# -------------------------------------------------------------
+
+@app.post("/alerts/{alert_id}/investigation-brief")
+def create_investigation_brief(alert_id: int):
+    """Generate an AI-powered investigation brief for an alert."""
+
+    if alert_id < 1:
+        raise HTTPException(
+            status_code=422,
+            detail="alert_id must be a positive integer",
+        )
+
+    try:
+        result = generate_brief_for_alert(alert_id)
+
+        return result.model_dump(mode="json")
+
+    except InvestigationBriefServiceError as error:
+
+        message = str(error)
+
+        if "not found" in message.lower():
+            status_code = 404
+
+        elif any(
+            phrase in message.lower()
+            for phrase in (
+                "already pending",
+                "previously failed",
+                "state changed",
+                "only failed",
+            )
+        ):
+            status_code = 409
+
+        else:
+            status_code = 502
+
+        raise HTTPException(
+            status_code=status_code,
+            detail=message,
+        ) from error
+
+
+# -------------------------------------------------------------
+# Retrieve investigation brief
+# -------------------------------------------------------------
+
+@app.get("/investigation-briefs/{brief_id}")
+def get_investigation_brief(brief_id: int):
+    """Retrieve a stored investigation brief."""
+
+    if brief_id < 1:
+        raise HTTPException(
+            status_code=422,
+            detail="brief_id must be a positive integer",
+        )
+
+    record = get_brief_by_id(brief_id)
+
+    if record is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Investigation brief not found",
+        )
+
+    return _format_investigation_brief(
+        record
+    ).model_dump(mode="json")
+
+
+# -------------------------------------------------------------
+# Retry failed investigation brief
+# -------------------------------------------------------------
+
+
+@app.post("/investigation-briefs/{brief_id}/retry")
+def retry_investigation_brief(brief_id: int):
+    """
+    Retry a previously failed investigation brief.
+
+    Only failed briefs using the active model and prompt version
+    can be retried.
+    """
+
+    if brief_id < 1:
+        raise HTTPException(
+            status_code=422,
+            detail="brief_id must be a positive integer",
+        )
+
+    record = get_brief_by_id(brief_id)
+
+    if record is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Investigation brief not found",
+        )
+
+    # Only failed briefs are eligible for retry.
+    if record["status"] != "failed":
+        raise HTTPException(
+            status_code=409,
+            detail="Only failed investigation briefs can be retried.",
+        )
+
+    # Historical briefs using another model or prompt remain retrievable,
+    # but cannot be retried using the active configuration.
+    if (
+        record["model_name"] != GROQ_MODEL
+        or record["prompt_version"] != PROMPT_VERSION
+    ):
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                "The stored brief uses a different model or prompt "
+                "version. A new brief version is required."
+            ),
+        )
+
+    try:
+        result = generate_brief_for_alert(
+            alert_id=record["alert_id"],
+            retry_failed=True,
+        )
+
+        return result.model_dump(mode="json")
+
+    except InvestigationBriefServiceError as error:
+        message = str(error)
+
+        if "not found" in message.lower():
+            status_code = 404
+
+        elif any(
+            phrase in message.lower()
+            for phrase in (
+                "only failed",
+                "already pending",
+                "state changed",
+                "cannot be claimed",
+            )
+        ):
+            status_code = 409
+
+        else:
+            status_code = 502
+
+        raise HTTPException(
+            status_code=status_code,
+            detail=message,
+        ) from error
