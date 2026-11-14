@@ -1,61 +1,140 @@
 # OutbreakIQ — Disease Surveillance & Early Warning Intelligence System
 
-**OutbreakIQ** is a Python-based disease surveillance backend that ingests outbreak records from NCDC/IDSP reports, validates and stores them in MySQL, and exposes analytical results through a FastAPI service.
+**OutbreakIQ** is a Python-based disease surveillance and early warning backend designed to transform NCDC/IDSP outbreak reports into structured, traceable and actionable analytical insights.
 
-The project focuses on traceable data ingestion, data quality, weekly disease trends and explainable anomaly alerts. An anomaly is an analytical signal for investigation; it is **not confirmation of an outbreak**.
+The system ingests outbreak records, validates and stores them in MySQL, analyses weekly disease trends, detects unusual increases and generates AI-assisted investigation briefs supported by historical evidence.
 
-## Project at a Glance
+An anomaly is an analytical signal for investigation — **not confirmation of an outbreak or a medical diagnosis**.
 
-| Area | Implementation |
+## Project Overview
+
+| Area | Technology |
 |---|---|
-| Language | Python |
-| API | FastAPI |
+| Programming language | Python |
+| Backend API | FastAPI |
 | Database | MySQL |
-| Data processing | Pandas / Python |
-| Validation | Pydantic and application-level checks |
+| Data validation | Pydantic |
+| PDF extraction | pdfplumber |
+| AI integration | Groq API |
+| AI model | `openai/gpt-oss-120b` |
 | Testing | Pytest |
 | Source domain | NCDC / IDSP weekly outbreak reports |
 
-## Core Capabilities
+## Problem Statement
 
-- **CSV ingestion:** upload, normalize, validate and import outbreak records.
-- **Data quality controls:** validate identifiers, disease/location fields, case and death counts, dates and status.
-- **Source traceability:** retain source PDF metadata, reporting period and extraction references where available.
-- **Repeatable imports:** prevent duplicate source rows and preserve weekly updates associated with an outbreak identifier.
-- **Ingestion audit:** retain import-run information and data-quality outcomes.
-- **Weekly trend analysis:** calculate observations and trailing historical baselines with configurable filters.
-- **Explainable anomaly alerts:** evaluate percentage increases against previous observations and retain supporting evidence.
-- **REST API:** expose ingestion, outbreak, trend and alert functionality through FastAPI.
+Disease surveillance reports contain valuable information about disease occurrence, geographical distribution and changes in reported cases.
 
-## Architecture
+However, extracting, organizing and analysing these reports can involve substantial manual effort. Data inconsistencies, incomplete reporting periods and limited traceability can make it difficult to identify unusual disease trends and investigate them efficiently.
+
+OutbreakIQ addresses these challenges through a structured pipeline for:
+
+- Outbreak data ingestion and validation.
+- Source-level traceability and data lineage.
+- Weekly disease trend analysis.
+- Rule-based anomaly detection.
+- Evidence-backed investigation brief generation.
+
+## Core Features
+
+- **Data ingestion:** Normalize, validate and import outbreak records from CSV sources.
+- **Data quality management:** Validate identifiers, disease and location fields, case counts, deaths, dates and status.
+- **Source traceability:** Preserve source PDF metadata and extraction references where available.
+- **Import auditing:** Maintain ingestion-run records and data-quality outcomes.
+- **Weekly trend analysis:** Calculate historical observations and baseline comparisons.
+- **Anomaly detection:** Identify unusual increases using explainable deterministic rules.
+- **Evidence lineage:** Link investigation evidence to historical source records.
+- **AI-assisted investigation briefs:** Generate structured investigation briefs using Groq, with validation and stored generation metadata.
+- **REST API:** Expose ingestion, analytical and investigation-brief operations through FastAPI.
+
+## System Architecture
 
 ```mermaid
 flowchart TD
-    A["NCDC / IDSP reports"] --> B["CSV extraction and normalization"]
-    B --> C["Validation and data-quality checks"]
-    C --> D["Ingestion pipeline and audit"]
-    D --> E[("MySQL database")]
-    E --> F["Weekly trend analysis"]
-    E --> G["Anomaly detection service"]
-    G --> H[("Alert and evidence tables")]
-    F --> I["FastAPI endpoints"]
-    H --> I
+    A["NCDC / IDSP Reports"] --> B["PDF / CSV Extraction"]
+    B --> C["Normalization and Validation"]
+    C --> D["Ingestion Audit"]
+    D --> E[("MySQL Database")]
+
+    E --> F["Weekly Trend Analysis"]
+    E --> G["Anomaly Detection"]
+
+    G --> H[("Alerts and Evidence")]
+    H --> I["Evidence Assembly"]
     E --> I
+
+    I --> J["Investigation Brief Generator"]
+    J --> K["Groq API"]
+    K --> L["Brief Validation"]
+    L --> M[("Investigation Brief Storage")]
+
+    F --> N["FastAPI"]
+    H --> N
+    M --> N
 ```
 
-## Anomaly Detection Method
+## Project Modules
 
-The current deterministic rule is `case_increase_v1`.
+| Module | Functionality |
+|---|---|
+| 01 — Ingestion Audit | Tracks CSV ingestion runs and import outcomes. |
+| 02 — Database Lineage | Maintains source traceability and data-quality information. |
+| 03 — Trend Analysis | Calculates weekly observations and historical trends. |
+| 04 — Anomaly Alerts | Detects unusual increases using deterministic rules and stores supporting evidence. |
+| 05 — API and Query Layer | Exposes outbreak records and analytical functionality through FastAPI. |
+| 06 — Investigation Briefs | Assembles historical evidence and generates validated AI-assisted investigation briefs. |
 
-- Default increase threshold: **50%**.
-- Minimum historical observations: **4**.
-- Lookback: up to **8 available previous observations**.
-- Baseline: arithmetic mean of previous observations; the current observation is excluded.
-- If the baseline is zero, percentage change is undefined and the increase rule does not generate an alert.
+## Anomaly Detection Methodology
 
-The baseline uses available observations, which are not guaranteed to represent consecutive calendar weeks. Sparse reporting and inconsistent disease/location labels can affect interpretation.
+The current deterministic anomaly rule is `case_increase_v1`.
 
-## API Surface
+| Parameter | Configuration |
+|---|---|
+| Default increase threshold | 50% |
+| Minimum historical observations | 4 |
+| Maximum lookback | 8 available previous observations |
+| Baseline | Arithmetic mean of previous observations |
+| Current observation | Excluded from baseline calculation |
+
+The system compares the current observation against the historical baseline and generates an alert when the configured increase condition is satisfied.
+
+When the baseline is zero, percentage change is undefined and the increase rule does not generate an alert.
+
+**Important:** The baseline uses available observations, which are not necessarily consecutive calendar weeks. Alerts should therefore be treated as signals requiring further investigation.
+
+## Module 06 — AI-Assisted Investigation Briefs
+
+Module 06 extends anomaly detection by providing structured investigation briefs for generated alerts.
+
+The workflow includes:
+
+1. Retrieve the selected anomaly alert.
+2. Assemble relevant historical observations and supporting evidence.
+3. Preserve evidence lineage and source-record references.
+4. Construct a structured investigation prompt.
+5. Generate an investigation brief through the Groq API.
+6. Validate the generated response.
+7. Store the brief and its generation metadata in MySQL.
+
+### AI Configuration
+
+- Provider: Groq
+- Model: `openai/gpt-oss-120b`
+- Prompt version: Maintained in the application configuration.
+- Generation records include model and prompt metadata.
+
+Investigation briefs are decision-support documents. They do not independently establish an outbreak, causality or a public-health diagnosis.
+
+### Investigation Brief API
+
+| Method | Endpoint | Purpose |
+|---|---|---|
+| POST | `/alerts/{alert_id}/investigation-brief` | Generate an investigation brief for an alert |
+| GET | `/investigation-briefs/{brief_id}` | Retrieve a stored investigation brief |
+| POST | `/investigation-briefs/{brief_id}/retry` | Retry a previously failed brief |
+
+Historical briefs remain retrievable even when they were generated using a different model or prompt version. Retry eligibility is restricted to failed briefs using the active configuration.
+
+## API Endpoints
 
 | Method | Endpoint | Purpose |
 |---|---|---|
@@ -72,60 +151,123 @@ The baseline uses available observations, which are not guaranteed to represent 
 | POST | `/analysis/run` | Run anomaly analysis |
 | GET | `/alerts` | List anomaly alerts |
 | GET | `/alerts/{alert_id}` | Retrieve an alert and its evidence |
+| POST | `/alerts/{alert_id}/investigation-brief` | Generate an investigation brief |
+| GET | `/investigation-briefs/{brief_id}` | Retrieve an investigation brief |
+| POST | `/investigation-briefs/{brief_id}/retry` | Retry a failed investigation brief |
 
 Interactive API documentation is available at `/docs` when the application is running.
 
 ## Database Migrations
 
-SQL migrations are in the `sql/` directory:
+The SQL migrations are maintained in the `sql/` directory.
 
-- `001_ingestion_audit.sql`
-- `002_database_lineage.sql`
-- `003_anomaly_alerts.sql`
+```text
+sql/
+├── 001_ingestion_audit.sql
+├── 002_database_lineage.sql
+├── 003_anomaly_alerts.sql
+└── 004_investigation_briefs.sql
+```
 
-Apply migrations in numerical order to a configured MySQL database.
+Apply the migrations in numerical order to a configured MySQL database.
 
-## Run Locally
+## Installation and Setup
 
-1. Clone the repository.
-2. Create and activate a Python virtual environment.
-3. Install the dependencies listed in `requirements.md`.
-4. Configure the MySQL connection settings expected by `app/database.py`.
-5. Create the database and apply the SQL migrations in order.
-6. Start the API from the repository root:
+### 1. Clone the repository
+
+```bash
+git clone https://github.com/ash-sheik/OutbreakIQ.git
+cd OutbreakIQ
+```
+
+### 2. Create a Python environment
+
+Using Conda:
+
+```bash
+conda create -n outbreakiq python=3.11
+conda activate outbreakiq
+```
+
+Alternatively, use a Python virtual environment.
+
+### 3. Install dependencies
+
+```bash
+python -m pip install -r requirements.txt
+```
+
+### 4. Configure environment variables
+
+Create a `.env` file in the project root.
+
+```env
+# MySQL configuration
+DB_HOST=localhost
+DB_PORT=3306
+DB_USER=your_mysql_username
+DB_PASSWORD=your_mysql_password
+DB_NAME=your_database_name
+
+# Groq AI configuration
+GROQ_API_KEY=your_groq_api_key
+GROQ_MODEL=openai/gpt-oss-120b
+```
+
+The application loads database credentials from environment variables using `python-dotenv`.
+
+`DB_PORT` defaults to `3306` if not specified. The Groq model defaults to `openai/gpt-oss-120b`.
+
+**Security:** Never commit `.env` files, database passwords or API keys to GitHub. The repository's `.gitignore` excludes `.env`.
+
+### 5. Configure MySQL
+
+Create the application database and apply all four SQL migrations in numerical order.
+
+Ensure that the configured database credentials have the required permissions.
+
+### 6. Start the API
 
 ```bash
 uvicorn app.main:app --reload
 ```
 
-Open `http://127.0.0.1:8000/docs` to explore the API.
+Open the following URL to explore the interactive API documentation:
+
+```text
+http://127.0.0.1:8000/docs
+```
+
+## Testing
 
 Run the automated test suite from the repository root:
 
 ```bash
-python -m pytest -q
+python -m pytest --ignore=backups -q
 ```
 
-> Configure credentials through local environment variables or a local configuration file. Never commit database passwords, API keys or other secrets.
+### Latest Local Verification
 
-## Verification Snapshot
+- **176 tests passed**
+- **0 failed**
+- **1 non-blocking Starlette deprecation warning**
 
-The Module 04 implementation checkpoint recorded **52 passing tests** and one non-blocking deprecation warning, plus real-MySQL integration checks for alert/evidence persistence, retrieval and duplicate prevention. This is a dated development checkpoint, not a claim that every future commit has been re-tested.
+This is a local development verification result, not a claim of production deployment or live Groq integration testing.
 
-See [Module 04 implementation checkpoint](docs/MODULE_04_CHECKPOINT.md) for test details, the real-data verification example and known limitations.
+## Current Limitations and Future Improvements
 
-## Current Limitations & Roadmap
-
-- Available observations are used for baselines; consecutive calendar-week validation is not yet enforced.
+- Consecutive calendar-week validation is not yet enforced for all historical baselines.
 - Disease and location naming inconsistencies can split equivalent groups.
-- Sparse or missing reporting periods need more robust treatment.
-- The current alert rule is a percentage-increase heuristic, not a seasonal statistical model.
-- Source-record traceability for aggregated weekly evidence needs further improvement.
-- Alert acknowledgement/review workflows are not implemented.
-- A planned investigation-brief integration must preserve evidence references and must never turn an anomaly into an unsupported outbreak declaration.
+- Sparse and missing reporting periods require more robust treatment.
+- The current anomaly rule is a percentage-increase heuristic, not a seasonal statistical model.
+- Alert acknowledgement and review workflows are not implemented.
+- Live AI-generated briefs require valid Groq credentials and a configured database.
+- Real-world performance and reliability require further integration and deployment testing.
 
 ## Author
 
-**Ashiba B** · Data Analytics · Python · SQL · Public Health Analytics
+**Ashiba B**
 
-[LinkedIn](https://www.linkedin.com/in/ashiba-data-analyst) · [GitHub](https://github.com/ash-sheik)
+Data Analytics | Python | SQL | Public Health Analytics
+
+[LinkedIn](https://www.linkedin.com/in/ashiba-data-analyst) · [GitHub](https://github.com/ash-sheik) · [Project Repository](https://github.com/ash-sheik/OutbreakIQ)
