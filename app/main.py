@@ -4,6 +4,7 @@
 import csv
 import io
 import json
+from pydantic import ValidationError
 
 from datetime import date
 
@@ -41,6 +42,7 @@ from app.ingestion.mysql_importer import (
 
 from app.ingestion.import_report import save_import_report
 from app.ingestion.pipeline import ingest_csv_bytes
+from app.ingestion.upload_utils import read_csv_upload
 
 
 # =============================================================
@@ -69,6 +71,7 @@ from app.groq_client import GROQ_MODEL
 from app.repositories.outbreak_repository import (
     save_outbreak,
     get_all_outbreaks,
+    get_filtered_outbreaks,
     get_outbreak_by_id,
 )
 
@@ -134,15 +137,21 @@ def get_trends(
 ):
     """Return weekly observations with an explainable trailing baseline."""
 
-    filters = TrendFilters(
-        disease=disease,
-        state=state,
-        district=district,
-        date_from=date_from,
-        date_to=date_to,
-        lookback_periods=lookback_periods,
-        minimum_baseline_periods=minimum_baseline_periods,
-    )
+    try:
+        filters = TrendFilters(
+            disease=disease,
+            state=state,
+            district=district,
+            date_from=date_from,
+            date_to=date_to,
+            lookback_periods=lookback_periods,
+            minimum_baseline_periods=minimum_baseline_periods,
+        )
+    except ValidationError as exc:
+        raise HTTPException(
+            status_code=422,
+            detail=str(exc),
+        ) from exc
 
     trend_points = calculate_trends(filters)
 
@@ -173,7 +182,7 @@ async def start_csv_ingestion_run(
 
     try:
         result = ingest_csv_bytes(
-            content=await file.read(),
+            content=await read_csv_upload(file),
             filename=file.filename,
             source_url=source_url,
             reporting_period=reporting_period,
@@ -243,13 +252,42 @@ def create_outbreak(outbreak: Outbreak):
 
 
 @app.get("/outbreaks")
-def list_outbreaks():
+def list_outbreaks(
+    disease: str | None = None,
+    state: str | None = None,
+    district: str | None = None,
+    date_from: date | None = None,
+    date_to: date | None = None,
+    limit: int = Query(default=100, ge=1, le=500),
+    offset: int = Query(default=0, ge=0),
+):
+    """Return filtered and paginated outbreak records."""
 
-    outbreaks = get_all_outbreaks()
+    if (
+        date_from is not None
+        and date_to is not None
+        and date_from > date_to
+    ):
+        raise HTTPException(
+            status_code=422,
+            detail="date_from must be earlier than or equal to date_to",
+        )
+
+    outbreaks, total_records = get_filtered_outbreaks(
+        disease=disease,
+        state=state,
+        district=district,
+        date_from=date_from,
+        date_to=date_to,
+        limit=limit,
+        offset=offset,
+    )
 
     return {
-        "total_records": len(outbreaks),
+        "total_records": total_records,
         "outbreaks": outbreaks,
+        "limit": limit,
+        "offset": offset,
     }
 
 
@@ -313,15 +351,8 @@ async def upload_outbreak_csv(file: UploadFile = File(...)):
 
     No database changes are made.
     """
-
-    if not file.filename or not file.filename.lower().endswith(".csv"):
-        raise HTTPException(
-            status_code=400,
-            detail="Only CSV files are allowed",
-        )
-
     try:
-        content = await file.read()
+        content = await read_csv_upload(file)
         decoded_content = content.decode("utf-8-sig")
 
         reader = csv.DictReader(io.StringIO(decoded_content))
@@ -398,7 +429,7 @@ async def upload_and_import_outbreaks(file: UploadFile = File(...)):
         )
 
     try:
-        content = await file.read()
+        content = await read_csv_upload(file)
         decoded_content = content.decode("utf-8-sig")
 
         reader = csv.DictReader(io.StringIO(decoded_content))
@@ -564,6 +595,27 @@ def _format_investigation_brief(
     return InvestigationBriefRecord.model_validate(normalized)
 
 
+def _raise_investigation_brief_http_error(
+    error: InvestigationBriefServiceError,
+):
+    """Convert investigation brief service categories to HTTP errors."""
+
+    status_codes = {
+        "not_found": 404,
+        "conflict": 409,
+        "invalid_evidence": 422,
+        "generation_failed": 502,
+        "internal_error": 500,
+    }
+
+    status_code = status_codes.get(error.category, 500)
+
+    raise HTTPException(
+        status_code=status_code,
+        detail=str(error),
+    ) from error
+
+
 # -------------------------------------------------------------
 # Generate investigation brief
 # -------------------------------------------------------------
@@ -584,30 +636,7 @@ def create_investigation_brief(alert_id: int):
         return result.model_dump(mode="json")
 
     except InvestigationBriefServiceError as error:
-
-        message = str(error)
-
-        if "not found" in message.lower():
-            status_code = 404
-
-        elif any(
-            phrase in message.lower()
-            for phrase in (
-                "already pending",
-                "previously failed",
-                "state changed",
-                "only failed",
-            )
-        ):
-            status_code = 409
-
-        else:
-            status_code = 502
-
-        raise HTTPException(
-            status_code=status_code,
-            detail=message,
-        ) from error
+        _raise_investigation_brief_http_error(error)
 
 
 # -------------------------------------------------------------
@@ -640,7 +669,6 @@ def get_investigation_brief(brief_id: int):
 # -------------------------------------------------------------
 # Retry failed investigation brief
 # -------------------------------------------------------------
-
 
 @app.post("/investigation-briefs/{brief_id}/retry")
 def retry_investigation_brief(brief_id: int):
@@ -695,26 +723,4 @@ def retry_investigation_brief(brief_id: int):
         return result.model_dump(mode="json")
 
     except InvestigationBriefServiceError as error:
-        message = str(error)
-
-        if "not found" in message.lower():
-            status_code = 404
-
-        elif any(
-            phrase in message.lower()
-            for phrase in (
-                "only failed",
-                "already pending",
-                "state changed",
-                "cannot be claimed",
-            )
-        ):
-            status_code = 409
-
-        else:
-            status_code = 502
-
-        raise HTTPException(
-            status_code=status_code,
-            detail=message,
-        ) from error
+        _raise_investigation_brief_http_error(error)

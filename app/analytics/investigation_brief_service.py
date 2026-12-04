@@ -31,8 +31,58 @@ from app.repositories.investigation_brief_repository import (
 )
 
 
+
 class InvestigationBriefServiceError(Exception):
     """Raised when the investigation brief workflow fails."""
+
+    def __init__(
+        self,
+        message: str,
+        category: str | None = None,
+    ):
+        super().__init__(message)
+
+        if category is not None:
+            self.category = category
+        else:
+            self.category = self._infer_category(message)
+
+    @staticmethod
+    def _infer_category(message: str) -> str:
+        """Infer the appropriate error category from its message."""
+
+        normalized = message.lower()
+
+        # Not found
+        if "not found" in normalized:
+            return "not_found"
+
+        # Conflict
+        conflict_keywords = (
+            "already pending",
+            "cannot be claimed",
+            "could not be claimed",
+            "state changed",
+            "only failed investigation briefs",
+            "cannot be retried",
+        )
+
+        if any(keyword in normalized for keyword in conflict_keywords):
+            return "conflict"
+
+        # Invalid evidence
+        evidence_keywords = (
+            "evidence could not be verified",
+            "does not contain verified",
+            "does not contain a verified",
+            "valid percentage change",
+        )
+
+        if any(keyword in normalized for keyword in evidence_keywords):
+            return "invalid_evidence"
+
+        # Default for generation failures
+        return "generation_failed"
 
 
 def _build_evidence_payload(alert: dict) -> AlertEvidencePayload:
