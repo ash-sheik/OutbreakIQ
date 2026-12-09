@@ -1,4 +1,4 @@
-
+from datetime import date
 from fastapi.testclient import TestClient
 from app.main import app
 
@@ -135,6 +135,7 @@ def test_create_outbreak_success():
     assert response.json()["outbreak"] == outbreak_data
     mock_save.assert_called_once()
 
+
 def test_get_all_outbreaks_success():
     mock_outbreaks = [
         {
@@ -152,15 +153,30 @@ def test_get_all_outbreaks_success():
     ]
 
     with patch(
-        "app.main.get_all_outbreaks",
-        return_value=mock_outbreaks
+        "app.main.get_filtered_outbreaks",
+        return_value=(mock_outbreaks, 1),
     ) as mock_get:
         response = client.get("/outbreaks")
 
     assert response.status_code == 200
-    assert response.json()["total_records"] == 1
-    assert response.json()["outbreaks"] == mock_outbreaks
-    mock_get.assert_called_once()
+
+    data = response.json()
+
+    assert data["total_records"] == 1
+    assert data["outbreaks"] == mock_outbreaks
+    assert data["limit"] == 100
+    assert data["offset"] == 0
+
+    mock_get.assert_called_once_with(
+        disease=None,
+        state=None,
+        district=None,
+        date_from=None,
+        date_to=None,
+        limit=100,
+        offset=0,
+    )
+
 
 def test_get_outbreak_by_id_success():
     mock_outbreak = {
@@ -318,3 +334,158 @@ def test_get_alert_rejects_non_positive_id():
     response = client.get("/alerts/0")
 
     assert response.status_code == 422
+
+
+def test_get_trends_success():
+    mock_points = [
+        {
+            "disease": "Dengue",
+            "state": "Kerala",
+            "district": "Kasaragod",
+            "reporting_week": "2025-W48",
+            "reporting_week_start": "2025-11-24",
+            "observed_cases": 100,
+            "observed_deaths": 2,
+            "baseline_cases": 50,
+            "baseline_deaths": 1,
+            "case_change": 50,
+            "case_percentage_change": 100.0,
+            "baseline_available": True,
+            "baseline_evidence": [],
+            "limitations": [],
+        }
+    ]
+
+    with patch(
+        "app.main.calculate_trends",
+        return_value=mock_points,
+    ) as mock_calculate:
+        response = client.get(
+            "/analytics/trends"
+            "?disease=Dengue"
+            "&state=Kerala"
+            "&date_from=2025-11-01"
+            "&date_to=2025-12-31"
+        )
+
+    assert response.status_code == 200
+
+    data = response.json()
+
+    assert data["total_points"] == 1
+    assert data["points"] == mock_points
+    assert data["filters"]["disease"] == "Dengue"
+    assert data["filters"]["state"] == "Kerala"
+    assert data["filters"]["date_from"] == "2025-11-01"
+    assert data["filters"]["date_to"] == "2025-12-31"
+
+    mock_calculate.assert_called_once()
+
+
+def test_get_trends_rejects_invalid_date_range():
+    with patch("app.main.calculate_trends") as mock_calculate:
+        response = client.get(
+            "/analytics/trends"
+            "?date_from=2025-12-31"
+            "&date_to=2025-12-01"
+        )
+
+    assert response.status_code == 422
+    assert "date_from must be earlier" in response.text
+
+    mock_calculate.assert_not_called()
+
+
+def test_get_trends_rejects_invalid_baseline_configuration():
+    with patch("app.main.calculate_trends") as mock_calculate:
+        response = client.get(
+            "/analytics/trends"
+            "?lookback_periods=4"
+            "&minimum_baseline_periods=8"
+        )
+
+    assert response.status_code == 422
+    assert "minimum_baseline_periods cannot exceed" in response.text
+
+    mock_calculate.assert_not_called()
+
+
+def test_get_outbreaks_with_filters_and_pagination():
+    mock_outbreaks = [
+        {
+            "record_id": 25,
+            "unique_id": "TEST/025",
+            "disease": "Dengue",
+            "state": "Kerala",
+            "district": "Kasaragod",
+            "cases": 25,
+            "deaths": 0,
+            "outbreak_start_date": "2026-01-08",
+            "reporting_date": "2026-01-10",
+            "status": "Under Control",
+        }
+    ]
+
+    with patch(
+        "app.main.get_filtered_outbreaks",
+        return_value=(mock_outbreaks, 45),
+    ) as mock_get:
+        response = client.get(
+            "/outbreaks"
+            "?disease=Dengue"
+            "&state=Kerala"
+            "&district=Kasaragod"
+            "&date_from=2026-01-01"
+            "&date_to=2026-01-31"
+            "&limit=10"
+            "&offset=20"
+        )
+
+    assert response.status_code == 200
+
+    data = response.json()
+
+    assert data["total_records"] == 45
+    assert data["outbreaks"] == mock_outbreaks
+    assert data["limit"] == 10
+    assert data["offset"] == 20
+
+    mock_get.assert_called_once_with(
+        disease="Dengue",
+        state="Kerala",
+        district="Kasaragod",
+        date_from=date(2026, 1, 1),
+        date_to=date(2026, 1, 31),
+        limit=10,
+        offset=20,
+    )
+
+
+def test_get_outbreaks_rejects_invalid_date_range():
+    with patch("app.main.get_filtered_outbreaks") as mock_get:
+        response = client.get(
+            "/outbreaks"
+            "?date_from=2026-02-01"
+            "&date_to=2026-01-01"
+        )
+
+    assert response.status_code == 422
+    assert "date_from must be earlier" in response.text
+
+    mock_get.assert_not_called()
+
+
+def test_get_outbreaks_rejects_invalid_limit():
+    with patch("app.main.get_filtered_outbreaks") as mock_get:
+        response = client.get("/outbreaks?limit=501")
+
+    assert response.status_code == 422
+    mock_get.assert_not_called()
+
+
+def test_get_outbreaks_rejects_negative_offset():
+    with patch("app.main.get_filtered_outbreaks") as mock_get:
+        response = client.get("/outbreaks?offset=-1")
+
+    assert response.status_code == 422
+    mock_get.assert_not_called()

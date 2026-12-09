@@ -1,3 +1,4 @@
+
 """Run traceable ingestion for uploaded CSV data."""
 
 import csv
@@ -36,16 +37,32 @@ def ingest_csv_bytes(
     )
     run_id = create_ingestion_run(source_id)
 
+    processed = 0
+    accepted = 0
+    rejected = 0
+    duplicates = 0
+    failed = 0
+    import_errors = []
+    run_completed = False
+
     try:
         decoded_content = content.decode("utf-8-sig")
         records = normalize_outbreak_csv_records(
             list(csv.DictReader(io.StringIO(decoded_content)))
         )
+
         if not records:
             raise ValueError("CSV file is empty or contains no data records")
 
-        valid_outbreaks, rejected_records = parse_outbreaks_with_errors(records)
+        processed = len(records)
+
+        valid_outbreaks, rejected_records = parse_outbreaks_with_errors(
+            records
+        )
+        rejected = len(rejected_records)
+
         save_rejected_records(run_id, rejected_records)
+
         quality_issues = [
             {
                 "source_unique_id": outbreak.unique_id,
@@ -60,15 +77,15 @@ def ingest_csv_bytes(
             for outbreak in valid_outbreaks
             if outbreak.data_quality_note
         ]
+
         save_data_quality_issues(run_id, quality_issues)
 
-        import_errors = []
-        accepted = duplicates = failed = 0
         outcomes = save_outbreaks_with_lineage(
             valid_outbreaks,
             source_id=source_id,
             ingestion_run_id=run_id,
         )
+
         for outbreak, error in outcomes:
             if error is None:
                 accepted += 1
@@ -82,40 +99,62 @@ def ingest_csv_bytes(
                 })
 
         status = "completed" if failed == 0 else "completed_with_errors"
+
         complete_ingestion_run(
             run_id=run_id,
             status=status,
-            processed=len(records),
+            processed=processed,
             accepted=accepted,
-            rejected=len(rejected_records),
+            rejected=rejected,
             duplicates=duplicates,
             failed=failed,
             errors=import_errors,
         )
+        run_completed = True
+
+        # This update happens after the run has been completed.
+        # If it fails, do not overwrite the completed run's counts.
         update_source_document_status(source_id, status)
+
         return {
             "run_id": run_id,
             "source_id": source_id,
             "status": status,
-            "total_records": len(records),
+            "total_records": processed,
             "imported": accepted,
             "duplicates": duplicates,
-            "invalid": len(rejected_records),
+            "invalid": rejected,
             "failed": failed,
             "validation_errors": rejected_records,
             "import_errors": import_errors,
         }
+
     except Exception as error:
-        error_details = [{"error": str(error)}]
-        complete_ingestion_run(
-            run_id=run_id,
-            status="failed",
-            processed=0,
-            accepted=0,
-            rejected=0,
-            duplicates=0,
-            failed=1,
-            errors=error_details,
-        )
-        update_source_document_status(source_id, "failed")
+        # Once the run is completed, a later source-status failure must
+        # not overwrite its successful audit counts.
+        if not run_completed:
+            error_details = import_errors.copy()
+            error_details.append({"error": str(error)})
+
+            try:
+                complete_ingestion_run(
+                    run_id=run_id,
+                    status="failed",
+                    processed=processed,
+                    accepted=accepted,
+                    rejected=rejected,
+                    duplicates=duplicates,
+                    failed=failed + 1,
+                    errors=error_details,
+                )
+            except Exception:
+                # Preserve the original ingestion exception.
+                pass
+
+            try:
+                update_source_document_status(source_id, "failed")
+            except Exception:
+                # Do not allow audit cleanup to mask the original error.
+                pass
+
         raise

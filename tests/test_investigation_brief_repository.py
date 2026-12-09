@@ -143,11 +143,23 @@ def test_get_brief_by_alert_with_filters(mock_db):
     assert parameters == (1, "gemini-test", "v1")
 
 
+def test_get_brief_by_alert_returns_none_when_not_found(mock_db):
+    _, cursor = mock_db
+
+    cursor.fetchone.return_value = None
+
+    result = repository.get_brief_by_alert(alert_id=1)
+
+    assert result is None
+
+
 def test_mark_brief_attempt(mock_db):
     connection, cursor = mock_db
     cursor.rowcount = 1
 
-    repository.mark_brief_attempt(5)
+    result = repository.mark_brief_attempt(5)
+
+    assert result is True
 
     query, parameters = cursor.execute.call_args[0]
 
@@ -163,10 +175,12 @@ def test_mark_brief_attempt_retry_failed(mock_db):
     connection, cursor = mock_db
     cursor.rowcount = 1
 
-    repository.mark_brief_attempt(
+    result = repository.mark_brief_attempt(
         5,
         retry_failed=True,
     )
+
+    assert result is True
 
     query, parameters = cursor.execute.call_args[0]
 

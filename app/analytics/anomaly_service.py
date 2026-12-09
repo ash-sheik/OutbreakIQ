@@ -3,12 +3,14 @@
 
 import hashlib
 import json
+from collections import defaultdict
 from datetime import date
 
 from app.analytics.anomaly_rules import AnomalyRule, evaluate_anomaly
 from app.analytics.trends import calculate_trends
 from app.models.trend import TrendFilters
 from app.repositories.anomaly_alert_repository import save_alert
+from app.repositories.trend_repository import get_outbreak_records_for_weeks
 
 
 def build_analysis_run_key(
@@ -31,6 +33,61 @@ def build_analysis_run_key(
     }
     canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def _iso_week_start(reporting_week: str) -> date:
+    """Convert an ISO reporting week such as 2026-W05 to its Monday."""
+    year_text, week_text = reporting_week.split("-W")
+    return date.fromisocalendar(int(year_text), int(week_text), 1)
+
+
+def _build_historical_evidence(
+    baseline_evidence: list[dict],
+    records: list[dict],
+) -> list[dict]:
+    """Build record-level evidence for the historical baseline weeks."""
+
+    records_by_week = defaultdict(list)
+
+    for record in records:
+        week_start = record["reporting_week_start"]
+
+        if isinstance(week_start, str):
+            week_start = date.fromisoformat(week_start)
+
+        records_by_week[week_start].append(record)
+
+    evidence_rows = []
+
+    for item in baseline_evidence:
+        week_start = _iso_week_start(item["reporting_week"])
+        week_records = records_by_week.get(week_start, [])
+
+        if not week_records:
+            evidence_rows.append({
+                "record_id": None,
+                "evidence_type": "historical_week",
+                "evidence_description": (
+                    f"Baseline week {item['reporting_week']}: "
+                    f"{item['cases']} cases; "
+                    "individual source records were not returned."
+                ),
+            })
+            continue
+
+        for record in week_records:
+            evidence_rows.append({
+                "record_id": record["record_id"],
+                "evidence_type": "historical_week",
+                "evidence_description": (
+                    f"Baseline week {item['reporting_week']}; "
+                    f"outbreak ID {record['unique_id']}; "
+                    f"{record['cases']} cases; "
+                    f"{record['deaths']} deaths."
+                ),
+            })
+
+    return evidence_rows
 
 
 def run_anomaly_analysis(
@@ -98,17 +155,22 @@ def run_anomaly_analysis(
             ),
         }
 
-        evidence_rows = [
-            {
-                "record_id": None,
-                "evidence_type": "historical_week",
-                "evidence_description": (
-                    f"Baseline week {item['reporting_week']}: "
-                    f"{item['cases']} cases"
-                ),
-            }
+        baseline_week_starts = [
+            _iso_week_start(item["reporting_week"])
             for item in evidence
         ]
+
+        source_records = get_outbreak_records_for_weeks(
+            disease=point["disease"],
+            state=point["state"],
+            district=point["district"],
+            week_starts=baseline_week_starts,
+        )
+
+        evidence_rows = _build_historical_evidence(
+            baseline_evidence=evidence,
+            records=source_records,
+        )
 
         for limitation in point["limitations"]:
             evidence_rows.append({

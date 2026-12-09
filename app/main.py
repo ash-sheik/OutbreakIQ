@@ -1,4 +1,3 @@
-
 """Main FastAPI application for OutbreakIQ."""
 
 import csv
@@ -26,6 +25,11 @@ from mysql.connector import IntegrityError
 from app.models.outbreak import Outbreak
 from app.models.trend import TrendFilters
 from app.models.investigation_brief import InvestigationBriefRecord
+from app.models.api_responses import (
+    OutbreakRecordResponse,
+    PaginatedOutbreakResponse,
+    TrendAnalysisResponse,
+)
 
 
 # =============================================================
@@ -125,7 +129,11 @@ def health_check():
 # MODULE 03 - TREND ANALYSIS
 # =============================================================
 
-@app.get("/analytics/trends")
+@app.get(
+    "/analytics/trends",
+    response_model=TrendAnalysisResponse,
+    response_model_exclude_unset=True,
+)
 def get_trends(
     disease: str | None = None,
     state: str | None = None,
@@ -251,7 +259,11 @@ def create_outbreak(outbreak: Outbreak):
     }
 
 
-@app.get("/outbreaks")
+@app.get(
+    "/outbreaks",
+    response_model=PaginatedOutbreakResponse,
+    response_model_exclude_unset=True,
+)
 def list_outbreaks(
     disease: str | None = None,
     state: str | None = None,
@@ -291,7 +303,11 @@ def list_outbreaks(
     }
 
 
-@app.get("/outbreaks/{unique_id:path}")
+@app.get(
+    "/outbreaks/{unique_id:path}",
+    response_model=OutbreakRecordResponse,
+    response_model_exclude_unset=True,
+)
 def get_single_outbreak(unique_id: str):
 
     outbreak = get_outbreak_by_id(unique_id)

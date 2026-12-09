@@ -1,6 +1,7 @@
+
 from datetime import date
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 
 class TrendFilters(BaseModel):
@@ -11,6 +12,26 @@ class TrendFilters(BaseModel):
     date_to: date | None = None
     lookback_periods: int = Field(default=8, ge=1, le=52)
     minimum_baseline_periods: int = Field(default=4, ge=1, le=52)
+
+    @model_validator(mode="after")
+    def validate_filter_combinations(self):
+        """Validate date range and historical baseline configuration."""
+
+        if (
+            self.date_from is not None
+            and self.date_to is not None
+            and self.date_from > self.date_to
+        ):
+            raise ValueError(
+                "date_from must be earlier than or equal to date_to."
+            )
+
+        if self.minimum_baseline_periods > self.lookback_periods:
+            raise ValueError(
+                "minimum_baseline_periods cannot exceed lookback_periods."
+            )
+
+        return self
 
 
 class BaselineEvidence(BaseModel):

@@ -1,3 +1,4 @@
+
 """Database persistence and retrieval for investigation briefs."""
 
 import json
@@ -128,7 +129,7 @@ def get_brief_by_alert(
 def mark_brief_attempt(
     brief_id: int,
     retry_failed: bool = False,
-) -> None:
+) -> bool:
     """Atomically claim a brief for generation."""
 
     if retry_failed:
@@ -165,6 +166,7 @@ def mark_brief_attempt(
             )
 
         connection.commit()
+        return True
 
     except Exception:
         connection.rollback()
@@ -267,18 +269,26 @@ def mark_brief_failed(
             cursor.close()
         connection.close()
 
-def recover_abandoned_pending_brief(brief_id: int, minimum_age_minutes: int = 60) -> None:
+
+def recover_abandoned_pending_brief(
+    brief_id: int,
+    minimum_age_minutes: int = 60,
+) -> None:
     """Explicit operator recovery of an old pending attempt.
 
     Never called automatically. An age threshold is a safeguard, not proof that
     a worker has stopped; verify the original worker is no longer running.
     """
+
     if minimum_age_minutes < 60:
         raise ValueError("minimum_age_minutes must be at least 60")
+
     connection = get_db_connection()
     cursor = None
+
     try:
         cursor = connection.cursor()
+
         cursor.execute(
             """
             UPDATE investigation_briefs
@@ -292,14 +302,18 @@ def recover_abandoned_pending_brief(brief_id: int, minimum_age_minutes: int = 60
             """,
             (brief_id, minimum_age_minutes),
         )
+
         if cursor.rowcount != 1:
             raise BriefStateConflictError(
                 "Brief was not an eligible aged pending attempt; no change made."
             )
+
         connection.commit()
+
     except Exception:
         connection.rollback()
         raise
+
     finally:
         if cursor is not None:
             cursor.close()

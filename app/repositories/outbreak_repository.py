@@ -1,4 +1,6 @@
 
+from datetime import date
+
 from app.database import get_db_connection
 from app.models.outbreak import Outbreak
 
@@ -95,23 +97,107 @@ def save_outbreaks(outbreaks: list[Outbreak]):
             cursor.close()
         connection.close()
 
+
 def get_all_outbreaks():
+    """Retrieve all outbreaks (legacy, unpaginated function)."""
+    connection = get_db_connection()
+    cursor = None
+
+    try:
+        cursor = connection.cursor(dictionary=True)
+        cursor.execute("SELECT * FROM outbreaks")
+        return cursor.fetchall()
+
+    finally:
+        if cursor is not None:
+            cursor.close()
+        connection.close()
+
+
+def get_filtered_outbreaks(
+    disease: str | None = None,
+    state: str | None = None,
+    district: str | None = None,
+    date_from: date | None = None,
+    date_to: date | None = None,
+    limit: int = 100,
+    offset: int = 0,
+) -> tuple[list[dict], int]:
+    """Retrieve filtered outbreaks and total matching count."""
+
+    if not 1 <= limit <= 500:
+        raise ValueError("limit must be between 1 and 500")
+
+    if offset < 0:
+        raise ValueError("offset cannot be negative")
+
+    if date_from is not None and date_to is not None:
+        if date_from > date_to:
+            raise ValueError(
+                "date_from must be earlier than or equal to date_to"
+            )
+
+    filters = []
+    values = []
+
+    for column, value in (
+        ("disease", disease),
+        ("state", state),
+        ("district", district),
+    ):
+        if value is not None:
+            filters.append(f"{column} = %s")
+            values.append(value)
+
+    if date_from is not None:
+        filters.append("reporting_date >= %s")
+        values.append(date_from)
+
+    if date_to is not None:
+        filters.append("reporting_date <= %s")
+        values.append(date_to)
+
+    where_clause = (
+        f"WHERE {' AND '.join(filters)}" if filters else ""
+    )
+
+    count_query = f"""
+        SELECT COUNT(*) AS total_records
+        FROM outbreaks
+        {where_clause}
+    """
+
+    data_query = f"""
+        SELECT *
+        FROM outbreaks
+        {where_clause}
+        ORDER BY reporting_date DESC, record_id DESC
+        LIMIT %s OFFSET %s
+    """
+
     connection = get_db_connection()
     cursor = None
 
     try:
         cursor = connection.cursor(dictionary=True)
 
-        cursor.execute("SELECT * FROM outbreaks")
+        cursor.execute(count_query, tuple(values))
+        count_result = cursor.fetchone()
+        total_records = count_result["total_records"]
 
+        cursor.execute(
+            data_query,
+            tuple(values + [limit, offset]),
+        )
         outbreaks = cursor.fetchall()
 
-        return outbreaks
+        return outbreaks, total_records
 
     finally:
         if cursor is not None:
             cursor.close()
         connection.close()
+
 
 def get_outbreak_by_id(unique_id: str):
     connection = get_db_connection()
@@ -127,10 +213,7 @@ def get_outbreak_by_id(unique_id: str):
         """
 
         cursor.execute(query, (unique_id,))
-
-        outbreak = cursor.fetchone()
-
-        return outbreak
+        return cursor.fetchone()
 
     finally:
         if cursor is not None:

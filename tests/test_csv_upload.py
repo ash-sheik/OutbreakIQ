@@ -235,3 +235,40 @@ def test_upload_and_import_handles_database_failures():
     assert data["invalid_records"] == 1
 
     mock_import.assert_called_once()
+
+
+def test_reject_oversized_csv_upload_on_all_endpoints():
+    from unittest.mock import patch
+
+    endpoints = [
+        "/ingestion-runs/csv",
+        "/outbreaks/upload-csv",
+        "/outbreaks/upload-and-import",
+    ]
+
+    oversized_content = b"x" * 17
+
+    with patch(
+        "app.ingestion.upload_utils.get_max_upload_size_bytes",
+        return_value=16,
+    ):
+        for endpoint in endpoints:
+            response = client.post(
+                endpoint,
+                files={
+                    "file": (
+                        "oversized.csv",
+                        oversized_content,
+                        "text/csv",
+                    )
+                },
+            )
+
+            assert response.status_code == 413, (
+                f"Expected HTTP 413 for {endpoint}, "
+                f"received {response.status_code}"
+            )
+
+            assert "maximum allowed size" in (
+                response.json()["detail"]
+            )
