@@ -1,4 +1,3 @@
-
 from datetime import date
 from decimal import Decimal
 
@@ -86,8 +85,8 @@ def make_payload(
     )
 
 
-def test_prompt_version_is_v5():
-    assert PROMPT_VERSION == "v5"
+def test_prompt_version_is_v6():
+    assert PROMPT_VERSION == "v6"
 
 
 def test_system_instruction_assigns_numbers_and_references_to_backend():

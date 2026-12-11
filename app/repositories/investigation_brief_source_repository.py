@@ -34,7 +34,9 @@ def get_outbreak_records_for_period(
                 cases,
                 deaths,
                 reporting_date,
-                source_pdf_file
+                source_pdf_file,
+                source_page,
+                source_table_number
             FROM outbreaks
             WHERE disease = %s
               AND state = %s

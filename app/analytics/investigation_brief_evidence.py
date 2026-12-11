@@ -37,6 +37,41 @@ def _as_decimal(value) -> Decimal:
     return value if isinstance(value, Decimal) else Decimal(str(value))
 
 
+def _optional_int(value, field_name: str, record_id: int) -> int | None:
+    """Convert optional source metadata to an integer without inventing values.
+
+    Fractional values (e.g. 12.5) and booleans are rejected rather than
+    silently coerced, because ``int(12.5)`` truncates and ``int(True)``
+    yields 1 — either would launder corrupted lineage metadata into a
+    snapshot we present as verified.
+    """
+
+    if value is None:
+        return None
+
+    if isinstance(value, bool):
+        raise EvidenceLineageError(
+            f"Source outbreak record {record_id} has an invalid {field_name}."
+        )
+
+    if isinstance(value, int):
+        return value
+
+    if isinstance(value, (float, Decimal)):
+        if value == int(value):
+            return int(value)
+        raise EvidenceLineageError(
+            f"Source outbreak record {record_id} has an invalid {field_name}."
+        )
+
+    try:
+        return int(str(value).strip())
+    except (TypeError, ValueError) as exc:
+        raise EvidenceLineageError(
+            f"Source outbreak record {record_id} has an invalid {field_name}."
+        ) from exc
+
+
 def _iso_week_start(label: str) -> date:
     match = re.fullmatch(r"(?P<year>\d{4})-W(?P<week>\d{2})", label)
     if not match:
@@ -56,11 +91,16 @@ def _iso_week_start(label: str) -> date:
 
 
 def _baseline_weeks(payload: AlertEvidencePayload) -> list[BaselineWeekEvidence]:
-    items = [item for item in payload.evidence if item.evidence_type == "historical_week"]
+    items = [
+        item for item in payload.evidence
+        if item.evidence_type == "historical_week"
+    ]
     weeks: list[BaselineWeekEvidence] = []
 
     for item in items:
-        match = _BASELINE_DESCRIPTION.fullmatch(item.evidence_description.strip())
+        match = _BASELINE_DESCRIPTION.fullmatch(
+            item.evidence_description.strip()
+        )
         if not match:
             raise EvidenceLineageError(
                 "A historical-week evidence description could not be parsed. "
@@ -83,14 +123,21 @@ def _baseline_weeks(payload: AlertEvidencePayload) -> list[BaselineWeekEvidence]
 
     labels = [item.reporting_week for item in weeks]
     if len(labels) != len(set(labels)):
-        raise EvidenceLineageError("Historical-week evidence contains duplicate weeks.")
+        raise EvidenceLineageError(
+            "Historical-week evidence contains duplicate weeks."
+        )
 
     current_week = payload.reporting_period_start.isocalendar()
     current_label = f"{current_week.year}-W{current_week.week:02d}"
     if current_label in labels:
-        raise EvidenceLineageError("The current reporting week also appears in baseline evidence.")
+        raise EvidenceLineageError(
+            "The current reporting week also appears in baseline evidence."
+        )
 
-    return sorted(weeks, key=lambda item: _iso_week_start(item.reporting_week))
+    return sorted(
+        weeks,
+        key=lambda item: _iso_week_start(item.reporting_week),
+    )
 
 
 def _quantized(value: Decimal) -> Decimal:
@@ -108,39 +155,51 @@ def _normalize_rows(
     normalized: list[OutbreakSourceRecord] = []
 
     for row in rows:
-        if row.get("record_id") is None or int(row["record_id"]) < 1 or not row.get("unique_id"):
+        if (
+            row.get("record_id") is None
+            or int(row["record_id"]) < 1
+            or not row.get("unique_id")
+        ):
             raise EvidenceLineageError(
                 "A source outbreak row is missing a valid record_id or unique_id; "
                 "record-level lineage cannot be verified."
             )
+
+        record_id = int(row["record_id"])
+
         if row.get("reporting_date") is None:
             raise EvidenceLineageError(
-                f"Source outbreak record {row['record_id']} has no reporting_date."
+                f"Source outbreak record {record_id} has no reporting_date."
             )
+
         if row.get("cases") is None or row.get("deaths") is None:
             raise EvidenceLineageError(
-                f"Source outbreak record {row['record_id']} has a missing case or death count."
+                f"Source outbreak record {record_id} has a missing case or death count."
             )
 
         reporting_date = _as_date(row["reporting_date"])
+
         if int(row["cases"]) < 0 or int(row["deaths"]) < 0:
             raise EvidenceLineageError(
-                f"Source outbreak record {row['record_id']} contains a negative count."
+                f"Source outbreak record {record_id} contains a negative count."
             )
+
         if not period_start <= reporting_date <= period_end:
             raise EvidenceLineageError(
-                f"Source outbreak record {row['record_id']} falls outside its requested week."
+                f"Source outbreak record {record_id} falls outside its requested week."
             )
+
         iso = reporting_date.isocalendar()
         actual_week = f"{iso.year}-W{iso.week:02d}"
+
         if actual_week != reporting_week:
             raise EvidenceLineageError(
-                f"Source outbreak record {row['record_id']} was returned for the wrong reporting week."
+                f"Source outbreak record {record_id} was returned for the wrong reporting week."
             )
 
         normalized.append(
             OutbreakSourceRecord(
-                record_id=int(row["record_id"]),
+                record_id=record_id,
                 unique_id=str(row["unique_id"]),
                 reporting_date=reporting_date,
                 reporting_week=reporting_week,
@@ -148,7 +207,17 @@ def _normalize_rows(
                 deaths=int(row["deaths"]),
                 evidence_role=evidence_role,
                 evidence_id=evidence_id,
-                                source_pdf_file=row.get("source_pdf_file"),
+                source_pdf_file=row.get("source_pdf_file"),
+                source_page=_optional_int(
+                    row.get("source_page"),
+                    "source_page",
+                    record_id,
+                ),
+                source_table_number=_optional_int(
+                    row.get("source_table_number"),
+                    "source_table_number",
+                    record_id,
+                ),
             )
         )
 
@@ -172,7 +241,11 @@ def enrich_payload_with_source_lineage(
 
     period_start = payload.reporting_period_start
     period_end = payload.reporting_period_end
-    if period_start.weekday() != 0 or period_end != period_start + timedelta(days=6):
+
+    if (
+        period_start.weekday() != 0
+        or period_end != period_start + timedelta(days=6)
+    ):
         raise EvidenceLineageError(
             "The alert reporting period is not a complete Monday-to-Sunday ISO week."
         )
@@ -181,22 +254,36 @@ def enrich_payload_with_source_lineage(
     current_label = f"{iso.year}-W{iso.week:02d}"
     baseline_weeks = _baseline_weeks(payload)
 
-    if any(_iso_week_start(item.reporting_week) >= period_start for item in baseline_weeks):
-        raise EvidenceLineageError("A baseline reporting week is not earlier than the alert week.")
+    if any(
+        _iso_week_start(item.reporting_week) >= period_start
+        for item in baseline_weeks
+    ):
+        raise EvidenceLineageError(
+            "A baseline reporting week is not earlier than the alert week."
+        )
 
     records: list[OutbreakSourceRecord] = []
 
     current_rows = records_query(
-        payload.disease, payload.state, payload.district,
-        period_start, period_end,
+        payload.disease,
+        payload.state,
+        payload.district,
+        period_start,
+        period_end,
     )
+
     records.extend(
         _normalize_rows(
-            current_rows, current_label, "current_observation", period_start, period_end
+            current_rows,
+            current_label,
+            "current_observation",
+            period_start,
+            period_end,
         )
     )
 
     current_total = sum(item.cases for item in records)
+
     if Decimal(current_total) != _as_decimal(payload.observed_value):
         raise EvidenceLineageError(
             "Current-week source records do not reconcile to the alert's observed_value "
@@ -205,13 +292,19 @@ def enrich_payload_with_source_lineage(
         )
 
     baseline_totals: list[int] = []
+
     for week in baseline_weeks:
         week_start = _iso_week_start(week.reporting_week)
         week_end = week_start + timedelta(days=6)
+
         rows = records_query(
-            payload.disease, payload.state, payload.district,
-            week_start, week_end,
+            payload.disease,
+            payload.state,
+            payload.district,
+            week_start,
+            week_end,
         )
+
         week_records = _normalize_rows(
             rows,
             week.reporting_week,
@@ -220,30 +313,50 @@ def enrich_payload_with_source_lineage(
             week_end,
             evidence_id=week.evidence_id,
         )
+
         week_total = sum(item.cases for item in week_records)
+
         if week_total != week.expected_cases:
             raise EvidenceLineageError(
                 f"Source records for baseline week {week.reporting_week} total "
                 f"{week_total} cases, but the stored alert evidence reports "
                 f"{week.expected_cases}. The source data may have changed."
             )
+
         baseline_totals.append(week_total)
         records.extend(week_records)
 
     record_ids = [item.record_id for item in records]
-    if len(record_ids) != len(set(record_ids)):
-        raise EvidenceLineageError("A source outbreak record was assigned to multiple weeks.")
 
-    baseline_mean = Decimal(sum(baseline_totals)) / Decimal(len(baseline_totals))
+    if len(record_ids) != len(set(record_ids)):
+        raise EvidenceLineageError(
+            "A source outbreak record was assigned to multiple weeks."
+        )
+
+    baseline_mean = (
+        Decimal(sum(baseline_totals)) / Decimal(len(baseline_totals))
+    )
     absolute_change = Decimal(current_total) - baseline_mean
+
     percentage_change = (
-        None if baseline_mean == 0 else (absolute_change / baseline_mean) * Decimal("100")
+        None
+        if baseline_mean == 0
+        else (absolute_change / baseline_mean) * Decimal("100")
     )
 
     checks = (
-        ("baseline_value", _quantized(baseline_mean), _quantized(_as_decimal(payload.baseline_value))),
-        ("absolute_change", _quantized(absolute_change), _quantized(_as_decimal(payload.absolute_change))),
+        (
+            "baseline_value",
+            _quantized(baseline_mean),
+            _quantized(_as_decimal(payload.baseline_value)),
+        ),
+        (
+            "absolute_change",
+            _quantized(absolute_change),
+            _quantized(_as_decimal(payload.absolute_change)),
+        ),
     )
+
     for field, actual, expected in checks:
         if abs(actual - expected) > _TOLERANCE:
             raise EvidenceLineageError(
@@ -252,9 +365,13 @@ def enrich_payload_with_source_lineage(
             )
 
     if payload.percentage_change is None:
-        raise EvidenceLineageError("The alert percentage_change value is unavailable.")
+        raise EvidenceLineageError(
+            "The alert percentage_change value is unavailable."
+        )
+
     if percentage_change is None or abs(
-        _quantized(percentage_change) - _quantized(_as_decimal(payload.percentage_change))
+        _quantized(percentage_change)
+        - _quantized(_as_decimal(payload.percentage_change))
     ) > _TOLERANCE:
         raise EvidenceLineageError(
             "Source records do not reconcile to alert.percentage_change."

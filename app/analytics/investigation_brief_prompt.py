@@ -5,7 +5,7 @@ import json
 from app.models.investigation_brief import AlertEvidencePayload
 
 
-PROMPT_VERSION = "v5"
+PROMPT_VERSION = "v6"
 
 
 SYSTEM_INSTRUCTION = """
