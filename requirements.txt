@@ -7,6 +7,8 @@ mysql-connector-python==26.7.0
 python-dotenv==1.2.4
 groq==1.7.0
 pdfplumber
+streamlit>=1.30.0
+requests>=2.32.0
 
 # Development and testing
 pytest==9.1.1

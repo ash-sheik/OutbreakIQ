@@ -248,7 +248,7 @@ python -m pytest --ignore=backups -q
 
 ### Latest Local Verification
 
-- **176 tests passed**
+- **232 tests passed**
 - **0 failed**
 - **1 non-blocking Starlette deprecation warning**
 
