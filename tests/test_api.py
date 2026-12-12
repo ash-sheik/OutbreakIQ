@@ -1,21 +1,152 @@
 from datetime import date
-from fastapi.testclient import TestClient
-from app.main import app
+from unittest.mock import MagicMock, patch
 
-from unittest.mock import patch
+import mysql.connector
+from fastapi.testclient import TestClient
+
+from app import database
+from app.main import app
 from mysql.connector import IntegrityError
 
 client = TestClient(app)
 
 
 def test_health_check():
-    response = client.get("/health")
+    with patch(
+        "app.main.check_database_connection",
+        return_value={"status": "up", "error": None},
+    ):
+        response = client.get("/health")
 
     assert response.status_code == 200
     assert response.json() == {
         "status": "healthy",
-        "service": "OutbreakIQ API"
+        "service": "OutbreakIQ API",
+        "database": "up",
+        "database_error": None,
     }
+
+
+def test_health_check_reports_degraded_when_database_down():
+    with patch(
+        "app.main.check_database_connection",
+        return_value={
+            "status": "down",
+            "error": "Unable to connect to the database.",
+        },
+    ):
+        response = client.get("/health")
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "status": "degraded",
+        "service": "OutbreakIQ API",
+        "database": "down",
+        "database_error": "Unable to connect to the database.",
+    }
+
+
+def test_database_outage_returns_503():
+    with patch(
+        "app.main.get_filtered_outbreaks",
+        side_effect=mysql.connector.Error(
+            "Unable to connect to the database"
+        ),
+    ):
+        response = client.get("/outbreaks")
+
+    assert response.status_code == 503
+    assert response.json() == {
+        "detail": (
+            "The database is currently unavailable. "
+            "Please try again later."
+        )
+    }
+
+
+def test_non_duplicate_integrity_error_remains_500():
+    constraint_error = IntegrityError(
+        msg="Column 'unique_id' cannot be null",
+        errno=1048,
+    )
+
+    with patch(
+        "app.main.save_outbreak",
+        side_effect=constraint_error,
+    ):
+        response = client.post(
+            "/outbreaks",
+            json={
+                "unique_id": "TEST/CONSTRAINT/001",
+                "state": "Kerala",
+                "district": "Kasaragod",
+                "disease": "Dengue",
+                "cases": 10,
+                "deaths": 0,
+                "outbreak_start_date": "2024-08-01",
+                "reporting_date": "2024-08-03",
+                "status": "Under Control",
+            },
+        )
+
+    assert response.status_code == 500
+
+
+def test_check_database_connection_reports_up():
+    connection = MagicMock()
+    cursor = MagicMock()
+
+    connection.cursor.return_value = cursor
+
+    with patch.object(
+        database,
+        "get_db_connection",
+        return_value=connection,
+    ):
+        result = database.check_database_connection()
+
+    assert result == {"status": "up", "error": None}
+    cursor.execute.assert_called_once_with("SELECT 1")
+
+
+def test_check_database_connection_reports_down_on_connect_failure():
+    with patch.object(
+        database,
+        "get_db_connection",
+        side_effect=mysql.connector.Error(
+            "Can't connect to MySQL server"
+        ),
+    ):
+        result = database.check_database_connection()
+
+    assert result == {
+        "status": "down",
+        "error": "Unable to connect to the database.",
+    }
+
+
+def test_check_database_connection_reports_down_on_query_failure():
+    connection = MagicMock()
+    cursor = MagicMock()
+
+    connection.cursor.return_value = cursor
+    cursor.execute.side_effect = mysql.connector.Error(
+        "MySQL server has gone away"
+    )
+
+    with patch.object(
+        database,
+        "get_db_connection",
+        return_value=connection,
+    ):
+        result = database.check_database_connection()
+
+    assert result == {
+        "status": "down",
+        "error": "The database connection is not responding.",
+    }
+
+    connection.close.assert_called_once()
 
 def test_negative_cases_rejected():
     outbreak_data = {

@@ -15,6 +15,9 @@ from fastapi import (
     Query,
 )
 
+from fastapi.responses import JSONResponse
+
+import mysql.connector
 from mysql.connector import IntegrityError
 
 
@@ -92,6 +95,8 @@ from app.repositories.investigation_brief_repository import (
     get_brief_by_id,
 )
 
+from app.database import check_database_connection
+
 
 # =============================================================
 # INITIALIZE APPLICATION
@@ -119,10 +124,52 @@ def home():
 
 @app.get("/health")
 def health_check():
+    """Report service health, including live database connectivity."""
+
+    database = check_database_connection()
+
     return {
-        "status": "healthy",
+        "status": (
+            "healthy" if database["status"] == "up" else "degraded"
+        ),
         "service": "OutbreakIQ API",
+        "database": database["status"],
+        "database_error": database["error"],
     }
+
+
+@app.exception_handler(mysql.connector.Error)
+async def database_error_handler(request, error):
+    """Translate unhandled database failures into a consistent API contract.
+
+    A non-duplicate IntegrityError means the database is reachable but
+    rejected the data, so it stays a 500 instead of a misleading 503.
+    Every other database error is treated as an availability failure.
+    """
+
+    if (
+        isinstance(error, IntegrityError)
+        and error.errno != 1062
+    ):
+        return JSONResponse(
+            status_code=500,
+            content={
+                "detail": (
+                    "A database constraint was violated. "
+                    "The request could not be completed."
+                )
+            },
+        )
+
+    return JSONResponse(
+        status_code=503,
+        content={
+            "detail": (
+                "The database is currently unavailable. "
+                "Please try again later."
+            )
+        },
+    )
 
 
 # =============================================================
