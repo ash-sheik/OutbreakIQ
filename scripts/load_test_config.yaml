@@ -1,0 +1,52 @@
+# OutbreakIQ Load Testing Configuration
+# Usage: Install locust and run: locust -f scripts/load_test.py --config scripts/load_test_config.yaml
+
+scenario:
+  name: "OutbreakIQ API Load Test"
+  description: "Simulate concurrent users hitting OutbreakIQ API endpoints"
+
+users: 10  # Number of concurrent users
+spawn_rate: 1  # Users spawned per second
+run_time: "1m"  # Test duration
+
+endpoints:
+  - name: "health_check"
+    endpoint: "/health"
+    method: "GET"
+    weight: 5  # Frequency relative to other endpoints
+
+  - name: "list_outbreaks"
+    endpoint: "/outbreaks"
+    method: "GET"
+    weight: 10
+
+  - name: "get_trends"
+    endpoint: "/analytics/trends"
+    method: "GET"
+    weight: 5
+
+  - name: "list_alerts"
+    endpoint: "/alerts"
+    method: "GET"
+    weight: 3
+
+  - name: "get_alert"
+    endpoint: "/alerts/1"
+    method: "GET"
+    weight: 3
+
+thresholds:
+  # Response time thresholds (in seconds)
+  p95_response_time: 0.5
+  p99_response_time: 1.0
+
+  # Error rate threshold
+  error_rate: 0.01  # 1%
+
+  # Throughput threshold
+  min_requests_per_second: 5
+
+reporting:
+  html_report: true
+  stats_csv: true
+  console_output: true

@@ -3,6 +3,8 @@
 import csv
 import io
 import json
+import logging
+import time
 from pydantic import ValidationError
 
 from datetime import date
@@ -13,12 +15,44 @@ from fastapi import (
     UploadFile,
     File,
     Query,
+    Request,
 )
-
 from fastapi.responses import JSONResponse
+from starlette.middleware.cors import CORSMiddleware
+from starlette.middleware.base import BaseHTTPMiddleware
 
 import mysql.connector
 from mysql.connector import IntegrityError
+
+# Configure logging
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
+)
+logger = logging.getLogger(__name__)
+
+
+class RequestLoggingMiddleware(BaseHTTPMiddleware):
+    """Log all incoming requests with timing information."""
+
+    async def dispatch(self, request: Request, call_next):
+        start_time = time.time()
+        response = await call_next(request)
+        process_time = time.time() - start_time
+
+        logger.info(
+            f"{request.method} {request.url.path} - "
+            f"Status: {response.status_code} - "
+            f"Duration: {process_time:.3f}s"
+        )
+
+        # Add security headers
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["X-Frame-Options"] = "DENY"
+        response.headers["X-XSS-Protection"] = "1; mode=block"
+        response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+
+        return response
 
 
 # =============================================================
@@ -106,6 +140,18 @@ app = FastAPI(
     title="OutbreakIQ",
     description="AI-Powered Disease Surveillance Engine",
     version="1.0.0",
+)
+
+# Production middleware
+app.add_middleware(RequestLoggingMiddleware)
+
+# Enable CORS for dashboard and future integrations
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],  # Configure appropriately for production
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
 )
 
 

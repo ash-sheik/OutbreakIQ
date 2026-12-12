@@ -264,6 +264,44 @@ This is a local development verification result, not a claim of production deplo
 - Live AI-generated briefs require valid Groq credentials and a configured database.
 - Real-world performance and reliability require further integration and deployment testing.
 
+## Quick Deployment
+
+```bash
+# Clone and setup
+git clone https://github.com/ash-sheik/OutbreakIQ.git
+cd OutbreakIQ
+
+# Create environment file
+cp .env.example .env
+# Configure variables (DB_USER, DB_PASSWORD, GROQ_API_KEY)
+
+# Start with Docker
+docker-compose up -d
+
+# Apply migrations
+docker-compose exec api python scripts/apply_migration.py
+
+# API: http://localhost:8000
+# Docs: http://localhost:8000/docs
+# Dashboard: http://localhost:8501
+```
+
+See [DEPLOYMENT.md](DEPLOYMENT.md) for detailed deployment instructions.
+
+## Screenshots
+
+*API Health Endpoint*
+```
+{
+  "status": "healthy",
+  "service": "OutbreakIQ API",
+  "database": "up",
+  "database_error": null
+}
+```
+
+## Author
+
 ## Author
 
 **Ashiba B**
