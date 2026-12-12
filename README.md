@@ -226,7 +226,17 @@ Create the application database and apply all four SQL migrations in numerical o
 
 Ensure that the configured database credentials have the required permissions.
 
-### 6. Start the API
+### 6. Start the API and Dashboard
+
+**One command (Windows):** double-click `start.bat` — it starts the API and the Streamlit dashboard in separate windows and opens the dashboard in your browser.
+
+**One command (Git Bash / Linux / Mac):**
+
+```bash
+./start.sh
+```
+
+Or start only the API manually:
 
 ```bash
 uvicorn app.main:app --reload
